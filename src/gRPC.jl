@@ -144,6 +144,8 @@ function grpc_async_await(req::gRPCRequest)
     req.grpc_status != GRPC_OK &&
         throw(gRPCServiceCallException(req.grpc_status, req.grpc_message))
 
+    completed_stream_timed_out(req) && return nothing
+
     req.code == CURLE_OPERATION_TIMEDOUT &&
         throw(gRPCServiceCallException(GRPC_DEADLINE_EXCEEDED, "Deadline exceeded."))
     req.code != CURLE_OK &&

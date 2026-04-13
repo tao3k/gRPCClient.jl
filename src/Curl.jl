@@ -120,6 +120,32 @@ end
 const regex_grpc_status = r"grpc-status: ([0-9]+)"
 const regex_grpc_message = Regex("grpc-message: (.*)", "s")
 
+function handle_grpc_header!(req, header::AbstractString)
+    if (m_grpc_status = match(regex_grpc_status, header)) isa RegexMatch
+        capture = m_grpc_status.captures[1]
+        if capture !== nothing
+            req.grpc_status = parse(UInt64, capture)
+            req.response_trailer_seen = true
+        end
+    elseif (m_grpc_message = match(regex_grpc_message, header)) isa RegexMatch
+        capture = m_grpc_message.captures[1]
+        if capture !== nothing
+            req.grpc_message = capture
+            req.response_trailer_seen = true
+        end
+    elseif isempty(header) && isstreaming_response(req) && req.response_trailer_seen
+        req.response_stream_completed = true
+        close(req.response_c)
+    end
+
+    return nothing
+end
+
+completed_stream_timed_out(req) =
+    req.response_stream_completed &&
+    req.grpc_status == GRPC_OK &&
+    req.code == CURLE_OPERATION_TIMEDOUT
+
 
 function header_callback(
     data::Ptr{Cchar},
@@ -133,18 +159,7 @@ function header_callback(
 
         header = unsafe_string(data, n)
         header = strip(header)
-
-        if (m_grpc_status = match(regex_grpc_status, header)) isa RegexMatch
-            capture = m_grpc_status.captures[1]
-            if capture !== nothing
-                req.grpc_status = parse(UInt64, capture)
-            end
-        elseif (m_grpc_message = match(regex_grpc_message, header)) isa RegexMatch
-            capture = m_grpc_message.captures[1]
-            if capture !== nothing
-                req.grpc_message = capture
-            end
-        end
+        handle_grpc_header!(req, header)
 
         return n
     catch err
@@ -226,6 +241,8 @@ mutable struct gRPCRequest
     # Response headers
     grpc_status::Int64
     grpc_message::String
+    response_trailer_seen::Bool
+    response_stream_completed::Bool
 
     function gRPCRequest(
         grpc,
@@ -313,6 +330,8 @@ mutable struct gRPCRequest
             curl_done_reading,
             GRPC_OK,
             "",
+            false,
+            false,
         )
         preserve_handle(req)
 

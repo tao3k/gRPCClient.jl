@@ -4,7 +4,11 @@ using gRPCClient
 using Base.Threads
 
 # Import the timeout header formatting function for testing
-import gRPCClient: grpc_timeout_header_val, GRPC_DEADLINE_EXCEEDED
+import gRPCClient:
+    grpc_timeout_header_val,
+    GRPC_DEADLINE_EXCEEDED,
+    handle_grpc_header!,
+    completed_stream_timed_out
 
 # This is primarily used for starting the server when running CI.
 # By launching the server asynchronously within julia, we ensure
@@ -333,6 +337,42 @@ include("gen/test/test_pb.jl")
             end
 
             grpc_async_await(req)
+        end
+
+        @testset "Trailer-driven stream completion helpers" begin
+            mutable struct FakeStreamRequest
+                response_c::Channel{IOBuffer}
+                grpc_status::Int64
+                grpc_message::String
+                response_trailer_seen::Bool
+                response_stream_completed::Bool
+                code::UInt32
+            end
+
+            gRPCClient.isstreaming_response(::FakeStreamRequest) = true
+
+            req = FakeStreamRequest(Channel{IOBuffer}(1), gRPCClient.GRPC_OK, "", false, false, 0)
+            handle_grpc_header!(req, "grpc-status: 0")
+            @test req.response_trailer_seen
+            @test !req.response_stream_completed
+            @test isopen(req.response_c)
+
+            handle_grpc_header!(req, "grpc-message: completed")
+            @test req.grpc_message == "completed"
+
+            handle_grpc_header!(req, "")
+            @test req.response_stream_completed
+            @test !isopen(req.response_c)
+
+            timed_out_req = FakeStreamRequest(
+                Channel{IOBuffer}(1),
+                gRPCClient.GRPC_OK,
+                "",
+                true,
+                true,
+                gRPCClient.CURLE_OPERATION_TIMEDOUT,
+            )
+            @test completed_stream_timed_out(timed_out_req)
         end
 
         @testset "Request Streaming - Large Payloads" begin

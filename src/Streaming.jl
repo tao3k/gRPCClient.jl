@@ -102,6 +102,7 @@ function grpc_async_stream_response(
     finally
         close(channel)
         close(req.response_c)
+        req.response_stream_completed && notify(req.ready)
     end
 
     nothing
